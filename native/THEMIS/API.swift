@@ -680,6 +680,33 @@ final class API: @unchecked Sendable {
     }
 
     func markPlayed(_ track: Track, msPlayed: Int, learnedDurationMs: Int? = nil) {
+        markEvent(track, eventType: "play", msPlayed: msPlayed, learnedDurationMs: learnedDurationMs)
+    }
+
+    /// Day 0: the outcome of one play session, posted once. The server
+    /// only ever saw "play" before, so completion_ratio stayed 0 and
+    /// the home never learned what actually gets finished or skipped.
+    /// full_listen = played to the end (or past ~85%); skip = advanced
+    /// away early. The advance source is tagged so a failure-driven
+    /// advance never counts as a user skip.
+    func markFullListen(_ track: Track, msPlayed: Int, learnedDurationMs: Int? = nil) {
+        markEvent(track, eventType: "full_listen", msPlayed: msPlayed, learnedDurationMs: learnedDurationMs)
+    }
+
+    func markSkipped(_ track: Track, msPlayed: Int, source: String, learnedDurationMs: Int? = nil) {
+        markEvent(track, eventType: "skip", msPlayed: msPlayed, learnedDurationMs: learnedDurationMs,
+                  metadata: ["advance_source": source])
+    }
+
+    /// Day 0: what the home showed, so the ranking can be measured
+    /// against what was actually seen (not just what was played).
+    func markImpression(_ track: Track, shelf: String, position: Int) {
+        markEvent(track, eventType: "impression", msPlayed: 0,
+                  metadata: ["shelf": shelf, "position": position])
+    }
+
+    private func markEvent(_ track: Track, eventType: String, msPlayed: Int,
+                           learnedDurationMs: Int? = nil, metadata: [String: Any]? = nil) {
         guard let videoId = track.videoId else { return }
         // Send the title/artist/duration the app already knows, so the
         // server never mints a "Track <video id>" / "API Artist" stub for
@@ -687,14 +714,16 @@ final class API: @unchecked Sendable {
         // length from the file, send that instead of the catalogue value:
         // the server corrects the catalogue from it, so a wrong duration
         // never comes back on the next play.
-        let body: [String: Any] = [
+        var body: [String: Any] = [
+            "track_id": track.id,
             "video_id": videoId,
-            "event_type": "play",
+            "event_type": eventType,
             "ms_played": msPlayed,
             "title": track.title,
             "artist": track.artist,
             "duration_ms": learnedDurationMs ?? track.durationMs ?? 0,
         ]
+        if let metadata { body["metadata"] = metadata }
         guard let data = try? JSONSerialization.data(withJSONObject: body) else { return }
         var request = URLRequest(url: Self.base.appendingPathComponent("events"))
         request.httpMethod = "POST"

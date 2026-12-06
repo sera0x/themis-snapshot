@@ -182,8 +182,8 @@ struct TrackActionSheet: View {
                     if showPlaylists {
                         playlistPicker
                     }
-                    if downloads.isDownloaded(track.videoId) {
-                        row(.trash, "Remove download", downloads.sizeText(downloads.items[track.videoId ?? ""]?.bytes ?? 0)) {
+                    if downloads.isDownloaded(track.videoId) || downloads.localURL(for: track) != nil {
+                        row(.trash, "Remove download", downloads.sizeText(downloads.item(for: track)?.bytes ?? 0)) {
                             downloads.remove(track.videoId ?? "")
                             notice = "Download removed."
                             ToastCenter.shared.show("Download removed.")

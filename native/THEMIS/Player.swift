@@ -400,6 +400,43 @@ final class Player {
     private(set) var isPlaying = false
     private(set) var isLoading = false
     private(set) var lastError: String?
+
+    /// Day 0: one completion event per play session. The id of the
+    /// track whose full_listen/skip was already reported, so a track
+    /// that ends twice (end observer + crossfade + safety net) does
+    /// not report twice and poison completion_ratio.
+    private var completionReportedFor: String?
+
+    /// Day 0: report how one play session ended, once.
+    /// - full_listen: played to the end, or past ~85% of the track.
+    /// - skip: advanced away early (before 30s, or before half).
+    /// - source: who advanced it — "user" (Next/Previous/tap),
+    ///   "natural_end" (played out), "auto_after_failure" (the player
+    ///   moved on because the track could not play; never a user skip).
+    private func reportCompletion(source: String) {
+        guard let t = current else { return }
+        guard completionReportedFor != t.id else { return }
+        completionReportedFor = t.id
+        let limit = catalogueDuration > 5 ? catalogueDuration : duration
+        let ms = Int(position * 1000)
+        if limit > 0, position >= limit * 0.85 {
+            API.shared.markFullListen(t, msPlayed: ms, learnedDurationMs: currentLearnedDurationMs)
+            print("[THEMIS-PLAY] full_listen track=\(t.id) video=\(t.videoId ?? "-") ms=\(ms) source=\(source)")
+        } else if position < 30 || (limit > 0 && position < limit * 0.5) {
+            API.shared.markSkipped(t, msPlayed: ms, source: source, learnedDurationMs: currentLearnedDurationMs)
+            print("[THEMIS-PLAY] skip track=\(t.id) video=\(t.videoId ?? "-") ms=\(ms) source=\(source)")
+        } else {
+            // Mid-track advance: a plain play already covers it.
+            print("[THEMIS-PLAY] partial track=\(t.id) video=\(t.videoId ?? "-") ms=\(ms) source=\(source)")
+        }
+    }
+
+    /// Day 0: one structured line per failed resolve attempt, so a
+    /// dead track can be diagnosed from the log alone — which track,
+    /// which stage, and what the error was.
+    private func logResolveFailure(videoId: String, stage: String, error: String) {
+        print("[THEMIS-RESOLVE] FAIL video=\(videoId) stage=\(stage) error=\(error)")
+    }
     /// Set when a track cannot play at all (no direct URL and no proxy):
     /// the full player shows a "sign in with YouTube" prompt. Cleared
     /// the moment a new item is installed.
@@ -1061,9 +1098,11 @@ final class Player {
         // track being skipped from, so a late end notification for it
         // cannot replay it (see advanceAfterEnd).
         skippedTrackId = current?.id
-        // A skip is a signal too: under 30s (or under half the track) counts
-        // as an early skip, which the server's artist penalties use.
-        if let t = current, position > 3, position < 30 || position < duration * 0.5 {
+        // Day 0: a user Next is a skip signal (or a full listen when
+        // past ~85%). Report the outcome, not just a bare play.
+        if position > 3 {
+            reportCompletion(source: "user")
+        } else if let t = current {
             API.shared.markPlayed(t, msPlayed: Int(position * 1000), learnedDurationMs: currentLearnedDurationMs)
         }
         if isShuffled, queue.count > 1 {
@@ -1144,6 +1183,9 @@ final class Player {
         }
         // Same as next(): an explicit Previous beats repeat-one.
         skippedTrackId = current?.id
+        if position > 3 {
+            reportCompletion(source: "user")
+        }
         index -= 1
         loadCurrent(autoplay: true)
     }
@@ -1199,7 +1241,9 @@ final class Player {
         midSongStallTask = nil
         midSongRetrying = false
         midSongBackoffPending = false
-        if let t = current, position > 3, position < 30 || position < duration * 0.5 {
+        if position > 3 {
+            reportCompletion(source: "user")
+        } else if let t = current {
             API.shared.markPlayed(t, msPlayed: Int(position * 1000), learnedDurationMs: currentLearnedDurationMs)
         }
         if let found = queue.firstIndex(where: { $0.id == track.id }) {
@@ -1397,6 +1441,7 @@ final class Player {
         prebufferedVid = nil
         if let finished = current {
             API.shared.markPlayed(finished, msPlayed: Int((catalogueDuration > 5 ? catalogueDuration : duration) * 1000), learnedDurationMs: currentLearnedDurationMs)
+            reportCompletion(source: "natural_end")
         }
         index += 1
         outgoing.pause()
@@ -1552,6 +1597,7 @@ final class Player {
         }
         lastError = nil
         advancingFor = nil
+        completionReportedFor = nil
         isLoading = true
         // A reload of the current track (failure retry, resume after a
         // failure) keeps the known duration and position displayed while
@@ -2347,6 +2393,7 @@ final class Player {
         // complete (+1), sent the moment the track ends.
         if let t = current {
             API.shared.markPlayed(t, msPlayed: Int((catalogueDuration > 5 ? catalogueDuration : duration) * 1000), learnedDurationMs: currentLearnedDurationMs)
+            reportCompletion(source: "natural_end")
         }
         // One advance per track end (web: _advancedFor). The clock and the
         // end notification both call this; without the guard the queue can
@@ -2573,6 +2620,12 @@ final class Player {
         if _isBlock {
             retryCount = 99
         }
+        // Day 0: a deterministic resolve failure is a failure, not a
+        // taste signal. Log the stage + error for diagnosis.
+        if let vid = current?.videoId {
+            logResolveFailure(videoId: vid, stage: _isBlock ? "resolve-blocked" : "resolve-failed",
+                              error: error?.localizedDescription ?? "unknown")
+        }
         // (1.17dj) A track that starts then dies a few seconds in is
         // NOT unplayable -- it is a stream that broke. The old code
         // retried once, then advanced (next()), so two tracks that
@@ -2659,6 +2712,11 @@ final class Player {
         }
         let savedRepeat = repeatMode
         if savedRepeat == .one { repeatMode = .off }
+        // Day 0: the player is giving up on this track and advancing.
+        // Tag it auto_after_failure so a dead track never counts as a
+        // user skip. (Runs BEFORE next(), which loads the new track
+        // and clears the current one.)
+        reportCompletion(source: "auto_after_failure")
         next()
         repeatMode = savedRepeat
         lastError = why

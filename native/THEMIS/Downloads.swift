@@ -176,6 +176,15 @@ final class DownloadStore: NSObject, URLSessionDownloadDelegate {
         return localURL(track.videoId)
     }
 
+    /// The download item for a track, by track id first then video id.
+    /// The track menu's size must come from the same item the player
+    /// finds, or a video-id swap shows "0 MB" for a file that is there.
+    func item(for track: Track) -> Item? {
+        if let hit = items.values.first(where: { $0.trackId == track.id }) { return hit }
+        guard let videoId = track.videoId else { return nil }
+        return items[videoId]
+    }
+
     func isDownloaded(_ videoId: String?) -> Bool {
         localURL(videoId) != nil
     }
@@ -416,8 +425,12 @@ final class DownloadStore: NSObject, URLSessionDownloadDelegate {
         for row in stored {
             let url = directory.appendingPathComponent(Self.filename(row.video_id))
             guard FileManager.default.fileExists(atPath: url.path) else { continue }
+            // Trust the file on disk, not the stored count: an index saved
+            // mid-download (or a finish that read 0) shows "0 MB" for a
+            // file that is really there.
+            let diskBytes = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value ?? row.bytes
             items[row.video_id] = Item(videoId: row.video_id, trackId: row.track_id, title: row.title,
-                                       artist: row.artist, bytes: row.bytes,
+                                       artist: row.artist, bytes: diskBytes,
                                        durationMs: row.durationMs, state: .done)
         }
         loadPending()

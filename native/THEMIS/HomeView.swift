@@ -5,6 +5,17 @@ struct HomeView: View {
     @State private var player = Player.shared
     @State private var nav = Navigation.shared
     @State private var shelves: [Shelf] = []
+    /// Day 0: (shelfId:trackId) pairs already logged for this load.
+    /// onAppear fires again on every re-render, so without this the
+    /// same card would log an impression per scroll.
+    @State private var loggedImpressions: Set<String> = []
+
+    private func logImpression(shelf: Shelf, track: Track, position: Int) {
+        let key = "\(shelf.id):\(track.id)"
+        guard !loggedImpressions.contains(key) else { return }
+        loggedImpressions.insert(key)
+        API.shared.markImpression(track, shelf: shelf.id, position: position)
+    }
     /// Shelf ids pushed as detail pages. Tapping a mix / essentials /
     /// radio / album card opens its page instead of playing at once.
     /// This lives on the shared Navigation now, so the floating top bar
@@ -169,6 +180,7 @@ struct HomeView: View {
                 }
             }
             shelves = loaded
+            loggedImpressions.removeAll()
             lastLoadAt = Date()
             // A fresh load restarts the endless pages from the first seed.
             moreOffset = 0
@@ -243,6 +255,7 @@ struct HomeView: View {
                                 player.play(shelf.items, startAt: offset, artist: shelf.artist)
                             }
                         }
+                        .onAppear { logImpression(shelf: shelf, track: track, position: offset) }
                     }
                 }
                 .padding(.horizontal, 16)
