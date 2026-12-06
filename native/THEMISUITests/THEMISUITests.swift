@@ -64,6 +64,17 @@ final class THEMISUITests: XCTestCase {
         XCTAssertTrue(app.state == .runningForeground, "app must still be in the foreground")
     }
 
+
+    /// iOS offers to save the password after a password sign-in. The
+    /// system alert covers the tab bar, so dismiss it before proceeding.
+    private func dismissSavePasswordIfNeeded() {
+        let notNow = app.buttons["Not Now"]
+        if notNow.waitForExistence(timeout: 5) {
+            print("[THEMIS-TEST] dismissing Save Password dialog")
+            notNow.tap()
+        }
+    }
+
     // MARK: - Login
 
     private func signInIfNeeded() {
@@ -119,6 +130,7 @@ final class THEMISUITests: XCTestCase {
         let home = app.buttons["Search"].waitForExistence(timeout: 30)
         print("[THEMIS-TEST] Search appeared after google sign-in: \(home)")
         if !home { shot("google-after-signin") }
+        dismissSavePasswordIfNeeded()
         return home
     }
 
@@ -157,24 +169,31 @@ final class THEMISUITests: XCTestCase {
         }
         let searchAppeared = app.buttons["Search"].waitForExistence(timeout: 30)
         print("[THEMIS-TEST] Search appeared after sign-in: \(searchAppeared)")
+        dismissSavePasswordIfNeeded()
     }
 
     // MARK: - Onboarding (pick artists, continue)
 
     private func completeOnboardingIfNeeded() {
-        // Onboarding shows artist rows: tap a few, then Continue.
-        guard app.cells.count > 0 else { return }
-        let count = min(3, app.cells.count)
-        for i in 0..<count {
-            let cell = app.cells.element(boundBy: i)
-            if cell.exists { cell.tap() }
-        }
-        for label in ["Continue", "Done", "Next", "Start listening"] {
-            let button = app.buttons[label]
-            if button.exists {
-                button.tap()
-                break
+        // Onboarding is a LazyVGrid of artist Buttons (not List cells):
+        // tap a few known artist names, then Start listening.
+        guard app.staticTexts["Pick your artists"].waitForExistence(timeout: 5) else { return }
+        let names = ["Tems", "Burna Boy", "Wizkid", "Davido", "Asake", "Rema",
+                     "Drake", "Taylor Swift", "The Weeknd", "Beyoncé", "Ed Sheeran", "Coldplay"]
+        var picked = 0
+        for name in names {
+            guard picked < 3 else { break }
+            let b = app.buttons[name]
+            if b.exists {
+                b.tap()
+                picked += 1
+                print("[THEMIS-TEST] picked onboarding artist: \(name)")
             }
+        }
+        print("[THEMIS-TEST] onboarding picked: \(picked)")
+        if picked >= 2 {
+            let go = app.buttons["Start listening"]
+            if go.waitForExistence(timeout: 5) { go.tap() }
         }
         _ = app.buttons["Search"].waitForExistence(timeout: 20)
     }
