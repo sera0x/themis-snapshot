@@ -1,0 +1,78 @@
+name: THEMIS
+options:
+  bundleIdPrefix: app.themis
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+  groupSortPosition: top
+
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    MARKETING_VERSION: "1.17"
+    CURRENT_PROJECT_VERSION: "46"
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+    DEVELOPMENT_TEAM: ""
+
+targets:
+  THEMIS:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: THEMIS
+        excludes:
+          - "Info.plist"
+          - "THEMIS.entitlements"
+      - path: Shared
+    dependencies:
+      - target: THEMISWidgets
+        embed: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.themis.player
+        PRODUCT_NAME: THEMIS
+        INFOPLIST_FILE: THEMIS/Info.plist
+        CODE_SIGN_ENTITLEMENTS: THEMIS/THEMIS.entitlements
+        TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        SWIFT_EMIT_LOC_STRINGS: NO
+        GENERATE_INFOPLIST_FILE: NO
+
+  THEMISWidgets:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: THEMISWidgets
+        excludes:
+          - "Info.plist"
+          - "THEMISWidgets.entitlements"
+      - path: Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.themis.player.widgets
+        PRODUCT_NAME: THEMISWidgets
+        INFOPLIST_FILE: THEMISWidgets/Info.plist
+        CODE_SIGN_ENTITLEMENTS: THEMISWidgets/THEMISWidgets.entitlements
+        TARGETED_DEVICE_FAMILY: "1"
+        SKIP_INSTALL: YES
+        APPLICATION_EXTENSION_API_ONLY: YES
+        GENERATE_INFOPLIST_FILE: NO
+        SWIFT_EMIT_LOC_STRINGS: NO
+
+  THEMISUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: THEMISUITests
+    dependencies:
+      - target: THEMIS
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.themis.player.uitests
+        TARGETED_DEVICE_FAMILY: "1"
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_EMIT_LOC_STRINGS: NO

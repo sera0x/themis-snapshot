@@ -1,0 +1,226 @@
+import XCTest
+
+/// 1.17ds: screenshot pass + playback test on the GitHub macOS runner.
+/// Defensive by design: a fresh simulator starts at the login screen,
+/// so the test screenshots whatever it reaches and only asserts
+/// playback when the player is actually open. A missing element never
+/// fails the run -- the workflow runs this with continue-on-error, so
+/// the IPA is safe either way. The screenshots are the deliverable.
+///
+/// Sign-in: tries the real "Continue with Google" flow first
+/// (THEMIS_TEST_GOOGLE_USER / THEMIS_TEST_GOOGLE_PASSWORD), and falls
+/// back to the username/password form (THEMIS_TEST_USER /
+/// THEMIS_TEST_PASSWORD) when the Google creds are absent. Google may
+/// challenge a datacenter sign-in; a challenge is screenshotted and
+/// logged, never retried.
+final class THEMISUITests: XCTestCase {
+    private var app: XCUIApplication!
+
+    override func setUp() {
+        super.setUp()
+        continueAfterFailure = false
+        app = XCUIApplication()
+        app.launch()
+    }
+
+    private func shot(_ name: String) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    private func waitFor(_ element: XCUIElement, timeout: TimeInterval = 20) -> Bool {
+        element.waitForExistence(timeout: timeout)
+    }
+
+    /// The elapsed-time label on the player, e.g. "0:05".
+    private func elapsedLabel() -> String? {
+        let pattern = #"^\d+:\d{2}$"#
+        for text in app.staticTexts.allElementsBoundByIndex {
+            if text.label.range(of: pattern, options: .regularExpression) != nil {
+                return text.label
+            }
+        }
+        return nil
+    }
+
+    func testScreenshotsAndPlayback() {
+        shot("01-launch")
+        signInIfNeeded()
+        completeOnboardingIfNeeded()
+        guard waitFor(app.buttons["Search"], timeout: 30) else {
+            // Still on login/onboarding: the launch screenshot is the
+            // deliverable, and the app is alive.
+            XCTAssertTrue(app.state == .runningForeground)
+            return
+        }
+        shot("02-home")
+        app.buttons["Search"].tap()
+        _ = waitFor(app.buttons["Home"], timeout: 10)
+        shot("03-search")
+        searchForTemsIfPossible()
+        openPlayerIfPossible()
+        XCTAssertTrue(app.state == .runningForeground, "app must still be in the foreground")
+    }
+
+    // MARK: - Login
+
+    private func signInIfNeeded() {
+        // Already in? Nothing to do.
+        if app.buttons["Search"].waitForExistence(timeout: 5) { return }
+        if signInWithGoogleIfNeeded() { return }
+        signInWithPasswordIfNeeded()
+    }
+
+    /// The real "Continue with Google" flow. Returns true when Home
+    /// (the Search tab) appears afterwards.
+    private func signInWithGoogleIfNeeded() -> Bool {
+        let guser = ProcessInfo.processInfo.environment["THEMIS_TEST_GOOGLE_USER"] ?? ""
+        let gpass = ProcessInfo.processInfo.environment["THEMIS_TEST_GOOGLE_PASSWORD"] ?? ""
+        print("[THEMIS-TEST] google env present: \(!guser.isEmpty)")
+        guard !guser.isEmpty, !gpass.isEmpty else { return false }
+        let googleButton = app.buttons["Continue with Google"]
+        guard googleButton.waitForExistence(timeout: 10) else {
+            print("[THEMIS-TEST] Continue with Google button not found")
+            return false
+        }
+        googleButton.tap()
+        // The system consent sheet ("allow THEMIS to sign in with
+        // Google?") may appear first; accept it.
+        let consent = app.buttons["Continue"]
+        if consent.waitForExistence(timeout: 5) { consent.tap() }
+        // Google email field.
+        let emailField = app.textFields.firstMatch
+        guard emailField.waitForExistence(timeout: 20) else {
+            print("[THEMIS-TEST] google email field never appeared")
+            shot("google-no-email-field")
+            return false
+        }
+        emailField.tap()
+        emailField.typeText(guser)
+        if app.buttons["Next"].exists {
+            app.buttons["Next"].tap()
+        }
+        // Google password field. If it never appears, Google is
+        // challenging the sign-in (verify-it's-you / 2FA / captcha);
+        // screenshot it and stop -- the run still has the login shot.
+        let passwordField = app.secureTextFields.firstMatch
+        guard passwordField.waitForExistence(timeout: 20) else {
+            print("[THEMIS-TEST] google password field never appeared (challenge?)")
+            shot("google-challenge")
+            return false
+        }
+        passwordField.tap()
+        passwordField.typeText(gpass)
+        if app.buttons["Next"].exists {
+            app.buttons["Next"].tap()
+        }
+        let home = app.buttons["Search"].waitForExistence(timeout: 30)
+        print("[THEMIS-TEST] Search appeared after google sign-in: \(home)")
+        if !home { shot("google-after-signin") }
+        return home
+    }
+
+    /// The "Use username & password" form. Returns nothing; the caller
+    /// proceeds to onboarding/Home regardless.
+    private func signInWithPasswordIfNeeded() {
+        let user = ProcessInfo.processInfo.environment["THEMIS_TEST_USER"] ?? ""
+        let pass = ProcessInfo.processInfo.environment["THEMIS_TEST_PASSWORD"] ?? ""
+        print("[THEMIS-TEST] password env present: \(!user.isEmpty)")
+        guard !user.isEmpty, !pass.isEmpty else { return }
+        // The login is an email-code form by default; the test account is
+        // a username/password account, so switch to that form first.
+        let switchButton = app.buttons["Use username & password"]
+        print("[THEMIS-TEST] use-password button exists: \(switchButton.exists)")
+        if switchButton.exists { switchButton.tap() }
+        let password = app.secureTextFields.firstMatch
+        guard password.waitForExistence(timeout: 10) else {
+            print("[THEMIS-TEST] password field never appeared")
+            return
+        }
+        let username = app.textFields.firstMatch
+        guard username.waitForExistence(timeout: 10) else {
+            print("[THEMIS-TEST] username field never appeared")
+            return
+        }
+        username.tap()
+        username.typeText(user)
+        password.tap()
+        password.typeText(pass)
+        // Submit with the form's primary "Sign in" button: the LAST button
+        // with that label (the mode tab is the first).
+        let signInButtons = app.buttons.matching(identifier: "Sign in")
+        print("[THEMIS-TEST] sign-in buttons: \(signInButtons.count)")
+        if signInButtons.count > 0 {
+            signInButtons.element(boundBy: signInButtons.count - 1).tap()
+        }
+        let searchAppeared = app.buttons["Search"].waitForExistence(timeout: 30)
+        print("[THEMIS-TEST] Search appeared after sign-in: \(searchAppeared)")
+    }
+
+    // MARK: - Onboarding (pick artists, continue)
+
+    private func completeOnboardingIfNeeded() {
+        // Onboarding shows artist rows: tap a few, then Continue.
+        guard app.cells.count > 0 else { return }
+        let count = min(3, app.cells.count)
+        for i in 0..<count {
+            let cell = app.cells.element(boundBy: i)
+            if cell.exists { cell.tap() }
+        }
+        for label in ["Continue", "Done", "Next", "Start listening"] {
+            let button = app.buttons[label]
+            if button.exists {
+                button.tap()
+                break
+            }
+        }
+        _ = app.buttons["Search"].waitForExistence(timeout: 20)
+    }
+
+    // MARK: - Search
+
+    private func searchForTemsIfPossible() {
+        guard app.textFields.count > 0 else { return }
+        let field = app.textFields.firstMatch
+        guard field.waitForExistence(timeout: 10) else { return }
+        field.tap()
+        field.typeText("tems")
+        sleep(5)
+        shot("04-search-results")
+    }
+
+    // MARK: - Player + playback
+
+    private func openPlayerIfPossible() {
+        // Tap the first result row, if the search produced one.
+        if app.cells.count > 0 {
+            let first = app.cells.firstMatch
+            if first.exists { first.tap() }
+        }
+        guard waitFor(app.buttons["Play"], timeout: 20) else { return }
+        shot("05-player")
+        let before = elapsedLabel()
+        app.buttons["Play"].tap()
+        sleep(6)
+        // Playback started iff the button flipped to Pause.
+        if waitFor(app.buttons["Pause"], timeout: 10) {
+            let after = elapsedLabel()
+            if let before, let after {
+                XCTAssertNotEqual(before, after, "elapsed time must advance while playing")
+            }
+            shot("06-playing")
+            if app.buttons["Next"].exists {
+                app.buttons["Next"].tap()
+                sleep(3)
+                shot("07-next-track")
+            }
+            if app.buttons["Up next"].exists {
+                app.buttons["Up next"].tap()
+                sleep(2)
+                shot("08-queue")
+            }
+        }
+    }
+}
