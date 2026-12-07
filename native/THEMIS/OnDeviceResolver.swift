@@ -144,8 +144,8 @@ enum OnDeviceResolver {
                    let videoId = vr["videoId"] as? String, !videoId.isEmpty,
                    !seen.contains(videoId) {
                     seen.insert(videoId)
-                    let title = runsText(vr, "title")
-                    let artist = runsText(vr, "longBylineText")
+                    let title = runsText(vr, key: "title")
+                    let artist = runsText(vr, key: "longBylineText")
                     var thumb: String? = nil
                     if let t = vr["thumbnail"] as? [String: Any],
                        let thumbs = t["thumbnails"] as? [[String: Any]],
