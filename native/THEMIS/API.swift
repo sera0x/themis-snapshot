@@ -59,7 +59,12 @@ final class API: @unchecked Sendable {
     /// media URL carries the same token the web build keeps in a cookie.
     nonisolated static func sessionToken() -> String? {
         let cookies = HTTPCookieStorage.shared.cookies ?? []
-        return cookies.first { $0.name == "themis_session" && !$0.value.isEmpty }?.value
+        // The server quotes the cookie when the token's base64 payload
+        // ends with "=" padding, and iOS keeps the quotes -- a quoted
+        // token 401s /audio. Strip them here (the server also strips
+        // them now, but a clean token is the right thing to send).
+        return cookies.first { $0.name == "themis_session" && !$0.value.isEmpty }?
+            .value.trimmingCharacters(in: CharacterSet(charactersIn: "\""))
     }
 
     nonisolated static func clearSession() {

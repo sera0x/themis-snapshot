@@ -233,32 +233,46 @@ final class THEMISUITests: XCTestCase {
             shot("04b-no-result-row")
             return
         }
-        guard waitFor(app.buttons["Play"], timeout: 20) else {
-            print("[THEMIS-TEST] Play button never appeared after tapping result")
-            shot("05b-no-play-button")
+        // playSingle starts the track on its own -- it lands in the
+        // mini-player and resolves. The old test waited for a "Play"
+        // button that only exists on the full Now Playing screen, which
+        // never opened, so playback was never observed.
+        guard waitFor(app.buttons["Play or pause"], timeout: 20) else {
+            print("[THEMIS-TEST] mini-player never appeared after tapping result")
+            shot("05b-no-mini-player")
+            return
+        }
+        print("[THEMIS-TEST] mini-player appeared, opening full player")
+        // Open the full Now Playing screen: tap the mini-player title
+        // area, left of its play button. (The buttons win their own
+        // taps, so the title area is the safe spot.)
+        let f = app.buttons["Play or pause"].frame
+        let tapX = (f.minX - 80) / app.frame.width
+        let tapY = f.midY / app.frame.height
+        app.coordinate(withNormalizedOffset: CGVector(dx: tapX, dy: tapY)).tap()
+        // The full player's play button reads "Pause" while playing or
+        // loading, "Play" only when paused.
+        guard waitFor(app.buttons["Pause"], timeout: 20) else {
+            print("[THEMIS-TEST] Pause button never appeared -- track not playing")
+            shot("05c-not-playing")
             return
         }
         shot("05-player")
         let before = elapsedLabel()
-        app.buttons["Play"].tap()
         sleep(6)
-        // Playback started iff the button flipped to Pause.
-        if waitFor(app.buttons["Pause"], timeout: 10) {
-            let after = elapsedLabel()
-            if let before, let after {
-                XCTAssertNotEqual(before, after, "elapsed time must advance while playing")
-            }
-            shot("06-playing")
-            if app.buttons["Next"].exists {
-                app.buttons["Next"].tap()
-                sleep(3)
-                shot("07-next-track")
-            }
-            if app.buttons["Up next"].exists {
-                app.buttons["Up next"].tap()
-                sleep(2)
-                shot("08-queue")
-            }
+        let after = elapsedLabel()
+        if let before, let after {
+            XCTAssertNotEqual(before, after, "elapsed time must advance while playing")
+        }
+        shot("06-playing")
+        if app.buttons["Next"].exists {
+            app.buttons["Next"].tap()
+            sleep(3)
+            shot("07-next-track")
+        }
+        if app.buttons["Up next"].exists {
+            app.buttons["Up next"].tap()
+            sleep(2)
+            shot("08-queue")
         }
     }
-}
