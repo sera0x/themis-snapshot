@@ -1792,6 +1792,17 @@ final class Player {
         // lock screen with no animation for this track.
         publishNowPlaying(reloadWidget: true)
         loadArtwork(for: track)
+        // Day 1 motion speed: the animated-art fetch used to start
+        // only after the song was playing (the PLAY FIRST task below),
+        // so on an 11s resolve the video download began ~12s in and
+        // the server convert + download often outran a 2-3 min track
+        // ("the video doesn't get fetched before the track ends").
+        // Start it the moment the track loads, in parallel with the
+        // audio resolve: the /motion-art lookup also triggers the
+        // server's mp4 pre-warm, so the convert is already running
+        // while the audio loads. The fetch is token-guarded, so a
+        // track change abandons it.
+        loadAnimatedArtwork(for: track)
         // PLAY FIRST. Everything below used to start in the same instant
         // as the song itself, on a one-core server that is also resolving
         // this track: three prepare() downloads, two warm-ups, a radio
@@ -1814,7 +1825,10 @@ final class Player {
             }
             guard self.current?.id == startedId else { return }
             if autoplay, self.player.timeControlStatus != .playing { return }
-            self.loadAnimatedArtwork(for: track)
+            // (Day 1) loadAnimatedArtwork now starts in loadCurrent, so
+            // the motion fetch is already running by the time this task
+            // fires. Calling it again here would bump motionToken and
+            // restart the fetch from scratch.
             ShareCenter.shared.prefetchLyrics(track: track)
             if startedIndex + 1 < self.queue.count,
                let nextId = self.queue[startedIndex + 1].videoId,
@@ -1823,6 +1837,16 @@ final class Player {
             }
             self.warmNextTrack()
             self.warmPreviousTrack()
+            // Day 1 motion speed: fetch the NEXT track's motion
+            // payload now. The /motion-art call triggers the server's
+            // mp4 pre-warm, so the next track's video is already
+            // converting (or done) before it starts playing -- instead
+            // of starting from zero when the song changes. This only
+            // fetches the payload (a light call); the video itself is
+            // downloaded by loadAnimatedArtwork when the track loads.
+            if startedIndex + 1 < self.queue.count {
+                self.prewarmMotion(for: self.queue[startedIndex + 1])
+            }
             if self.index + 1 >= self.queue.count, let seed = startedVideoId {
                 self.topUpRadio(seed: seed)
             }
@@ -3499,6 +3523,16 @@ final class Player {
         applyAnimatedArtwork(to: &info)
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
         AnimatedArtDiag.note("Diagnostic video set — tap the lock-screen artwork to open the full-screen presentation.")
+    }
+
+    /// Day 1 motion speed: fetch a track's motion payload only,
+    /// to trigger the server's mp4 pre-warm for the NEXT track while
+    /// the current one plays. No video is downloaded and nothing is
+    /// applied -- loadAnimatedArtwork does that when the track loads.
+    private func prewarmMotion(for track: Track) {
+        guard #available(iOS 26.0, *), AnimatedArt.shared.enabled else { return }
+        guard let apiURL = API.motionArtURL(artist: track.artist, album: track.album ?? "", title: track.title) else { return }
+        Task { _ = await MotionPayload.fetch(apiURL) }
     }
 
     private func loadAnimatedArtwork(for track: Track) {
