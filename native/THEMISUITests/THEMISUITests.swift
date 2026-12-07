@@ -213,12 +213,31 @@ final class THEMISUITests: XCTestCase {
     // MARK: - Player + playback
 
     private func openPlayerIfPossible() {
-        // Tap the first result row, if the search produced one.
-        if app.cells.count > 0 {
-            let first = app.cells.firstMatch
-            if first.exists { first.tap() }
+        // Search results are TrackRow Buttons in a VStack, not List
+        // cells -- the old cells check found nothing and the test never
+        // tapped a song. Tap the first result by its title text (the
+        // title sits inside the row Button, so tapping it plays it).
+        let titles = ["Mine", "First", "Ice T", "Ready", "Tems"]
+        var tapped = false
+        for title in titles {
+            let row = app.staticTexts[title]
+            if row.waitForExistence(timeout: 5) {
+                print("[THEMIS-TEST] tapping search result: \(title)")
+                row.tap()
+                tapped = true
+                break
+            }
         }
-        guard waitFor(app.buttons["Play"], timeout: 20) else { return }
+        if !tapped {
+            print("[THEMIS-TEST] no search result row found to tap")
+            shot("04b-no-result-row")
+            return
+        }
+        guard waitFor(app.buttons["Play"], timeout: 20) else {
+            print("[THEMIS-TEST] Play button never appeared after tapping result")
+            shot("05b-no-play-button")
+            return
+        }
         shot("05-player")
         let before = elapsedLabel()
         app.buttons["Play"].tap()
