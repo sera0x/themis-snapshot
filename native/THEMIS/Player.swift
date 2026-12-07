@@ -3592,11 +3592,15 @@ final class Player {
         let uploads = await alternateUploads(for: track)
         if await tryUploadIds(uploads.prefix(3), for: track) { return true }
         // No duplicates, or every duplicate failed: find other uploads
-        // of the same song on YouTube and try those.
+        // of the same song on YouTube and try those. VEVO first: the
+        // official video is the most reliable copy (rarely taken down,
+        // full quality), so a VEVO result outranks any other upload.
         guard current?.id == track.id else { return false }
         let query = [track.title, track.artist].filter { !$0.isEmpty }.joined(separator: " ")
-        let yt = await OnDeviceResolver.search(query: query, limit: 5)
-        let ytIds = yt.compactMap { $0.videoId }.filter { $0 != track.videoId }
+        let yt = await OnDeviceResolver.search(query: query, limit: 8)
+        let vevo = yt.filter { $0.artist.localizedCaseInsensitiveContains("vevo") }
+        let rest = yt.filter { !$0.artist.localizedCaseInsensitiveContains("vevo") }
+        let ytIds = (vevo + rest).compactMap { $0.videoId }.filter { $0 != track.videoId }
         return await tryUploadIds(ytIds.prefix(3), for: track)
     }
 
