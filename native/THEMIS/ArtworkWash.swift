@@ -67,7 +67,13 @@ struct HeroArtwork: View {
         ZStack {
             Theme.surfaceHi
             if let image = loaded {
-                Image(uiImage: image).resizable().scaledToFit()
+                // Day 1: fill the square (center-crop), the way Apple
+                // Music and Spotify do. scaledToFit letterboxed wide
+                // YouTube thumbnails with dark bands top and bottom
+                // ("Art still like this"); barTrimmed already removed
+                // the baked-in bars, so the fill crop only trims the
+                // thumbnail's side edges.
+                Image(uiImage: image).resizable().scaledToFill()
             }
         }
         .frame(width: size, height: size)

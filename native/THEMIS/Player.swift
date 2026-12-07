@@ -352,6 +352,20 @@ final class Player {
         }
     }
     private var lastArtworkItem: MPMediaItemArtwork?
+    /// Day 1: a blank cover that replaces the previous track's art
+    /// the moment the song changes. Removing the artwork key leaves
+    /// iOS showing the cached old sleeve under the new title; setting
+    /// a new (blank) artwork forces the refresh, and the real cover
+    /// replaces it when loadArtwork finishes.
+    private static let blankArtwork: MPMediaItemArtwork = {
+        let size = CGSize(width: 1, height: 1)
+        UIGraphicsBeginImageContextWithOptions(size, true, 1)
+        UIColor.black.setFill()
+        UIRectFill(CGRect(origin: .zero, size: size))
+        let img = UIGraphicsGetImageFromCurrentImageContext() ?? UIImage()
+        UIGraphicsEndImageContext()
+        return MPMediaItemArtwork(boundsSize: size) { _ in img }
+    }()
     /// The animated artwork objects for the current track, stored like
     /// lastArtworkItem and re-applied on every publishNowPlaying. The
     /// animated keys used to be set once, at the end of
@@ -1226,6 +1240,16 @@ final class Player {
         position = clamped
         resetStallClock()
         lastAdvancePosition = clamped
+        // Day 1: a seek issued while the item is still loading is
+        // lost -- AVPlayer drops it and the playhead stays at 0:00
+        // while the UI shows the scrubbed position. Hold it and let
+        // the readyToPlay handler apply it once the item is ready.
+        guard player.currentItem?.status == .readyToPlay else {
+            pendingSeek = clamped
+            publishNowPlaying(reloadWidget: true)
+            return
+        }
+        pendingSeek = nil
         // Exact seeking over a stream means waiting on a fresh HTTP range for
         // every drag; a third of a second is inaudible and returns at once.
         player.seek(to: CMTime(seconds: clamped, preferredTimescale: 600),
@@ -1585,6 +1609,7 @@ final class Player {
             retryTrackId = track.id
             retryCount = 0
             pendingResumeAt = nil
+            pendingSeek = nil
             // A new track starts its own stall history: retries
             // queued for the old track must never fire into this
             // one, and the old track's attempts do not count here.
@@ -1645,7 +1670,12 @@ final class Player {
         // background while this track plays, so the next play is local.
         // Fire and forget -- playback never waits on it, and a failed
         // fetch just means the next play streams again.
-        if localFile == nil, let serverURL {
+        // Day 1: when phone-first is on, the phone is the resolver
+        // and the server proxy is only a fallback -- downloading the
+        // proxy file in the background burns server bandwidth and can
+        // stall behind the bot wave. Only pre-cache via the proxy
+        // when the proxy is the primary route.
+        if !PlaybackRoute.phoneFirst, localFile == nil, let serverURL {
             Task { await StreamCache.shared.store(track: track, sourceURL: serverURL) }
         }
         if let localFile {
@@ -1660,7 +1690,11 @@ final class Player {
             // and no on-device resolve task is even started. A dead
             // cached URL (stale token) fails fast; the watchdog below
             // falls back to the proxy instead of stalling.
-            if let cachedURL = cachedPlayURL, cachedPlayVideoId == videoId {
+            // Day 1: a saved direct URL with <60 min left is dead
+            // on arrival (the Flo Milli symptom). A proxy URL has no
+            // expire param and is always reusable.
+            if let cachedURL = cachedPlayURL, cachedPlayVideoId == videoId,
+               Self.urlHasFreshExpiry(cachedURL) {
                 cachedPlayURL = nil
                 cachedPlayVideoId = nil
                 setCurrentItem(url: cachedURL, track: track, autoplay: autoplay)
@@ -1681,7 +1715,7 @@ final class Player {
                 }
             } else if preferProxy, let proxy = serverURL {
                 setCurrentItem(url: proxy, track: track, autoplay: autoplay)
-            } else if let cached = prefetchedURLs[videoId] {
+            } else if let cached = prefetchedURLs[videoId], Self.urlHasFreshExpiry(cached.url) {
                 // A URL resolved ahead of time (dur-30 prefetch) starts at
                 // once -- no on-device resolve gap between tracks.
                 prefetchedURLs.removeValue(forKey: videoId)
@@ -2140,6 +2174,17 @@ final class Player {
     /// and no token lookup at launch.
     private static let savedPlayURLKey = "themis.savedPlayURL"
     private static let savedPlayVideoIdKey = "themis.savedPlayVideoId"
+    /// Day 1: googlevideo URLs carry an `expire` unix timestamp and
+    /// die hours after they are minted. A saved URL is only reusable
+    /// when 60+ minutes remain; a proxy URL (no expire param) is
+    /// always reusable. Returns false for a stale direct URL.
+    nonisolated static func urlHasFreshExpiry(_ url: URL, minMinutes: Double = 60) -> Bool {
+        guard let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let raw = comps.queryItems?.first(where: { $0.name == "expire" })?.value,
+              let exp = Double(raw) else { return true }
+        return Date(timeIntervalSince1970: exp).timeIntervalSinceNow > minMinutes * 60
+    }
+
     /// A cached playable URL waiting to be used by the next loadCurrent.
     /// Set only by restoreLastPlayed, consumed (cleared) by the first
     /// loadCurrent whose video id matches it.
@@ -2148,6 +2193,12 @@ final class Player {
     /// A position saved from the last session, waiting for the item to
     /// load before it can be sought to. Applied in setCurrentItem.
     private var pendingRestorePosition: Double?
+    /// Day 1: a seek issued while the item is still loading is lost
+    /// (AVPlayer drops it; the UI jumps but the playhead stays at
+    /// 0:00). Hold it here and apply it when the item becomes
+    /// readyToPlay (see observe's readyToPlay handler). Cleared on a
+    /// track change, so a stale seek never lands in the wrong song.
+    private var pendingSeek: Double?
 
     private func saveLastPlayed() {
         guard !queue.isEmpty, let data = try? JSONEncoder().encode(queue) else { return }
@@ -2220,15 +2271,15 @@ final class Player {
         if let vid = queue[index].videoId,
            UserDefaults.standard.string(forKey: Self.savedPlayVideoIdKey) == vid,
            let urlString = UserDefaults.standard.string(forKey: Self.savedPlayURLKey),
-           let url = URL(string: urlString) {
+           let url = URL(string: urlString),
+           Self.urlHasFreshExpiry(url) {
             cachedPlayURL = url
             cachedPlayVideoId = vid
         }
-        // Warm the server's audio cache for this track: if the file is
-        // not on the server's disk the proxy has to cold-resolve it (the
-        // 4-6s), so start that download now, in parallel with the player
-        // opening the cached URL.
-        if let vid = queue[index].videoId {
+        // Day 1: when phone-first is on, the phone resolves the audio
+        // itself -- warming the server's cache is a wasted download
+        // behind the bot wave. Only warm when the proxy is primary.
+        if !PlaybackRoute.phoneFirst, let vid = queue[index].videoId {
             ServerWarm.prepare(videoId: vid, download: true)
         }
         // Paused unless the caller explicitly asked to play (widget
@@ -2547,6 +2598,14 @@ final class Player {
                             self.seek(resumeAt)
                         }
                     }
+                    // Day 1: a seek held while the item was loading
+                    // lands now that it is ready. The item is
+                    // readyToPlay here, so seek() applies it at once
+                    // instead of re-holding it.
+                    if let held = self.pendingSeek {
+                        self.pendingSeek = nil
+                        self.seek(held)
+                    }
                 case .failed:
                     self.handleFailure(item.error)
                 default:
@@ -2646,6 +2705,15 @@ final class Player {
             Task { [weak self] in
                 try? await Task.sleep(nanoseconds: UInt64(500 * attempt) * 1_000_000)
                 guard let self, self.current?.id == failedId else { return }
+                // Day 1: a 403 means the URL itself is dead (expired
+                // googlevideo link). Drop any prefetched URL for this
+                // video so the retry resolves fresh instead of
+                // replaying the same dead link.
+                if let videoId = self.current?.videoId,
+                   (self.player.currentItem?.error as? NSError)?.code == 403
+                    || (error as? NSError)?.code == 403 {
+                    self.prefetchedURLs.removeValue(forKey: videoId)
+                }
                 // (du/152, Claude) Try the on-device resolver FIRST:
                 // it is the only working path in a bot wave. The old
                 // code tried it only on even attempts, so the first
@@ -3111,11 +3179,13 @@ final class Player {
             // rebuilt each time.
             info[MPMediaItemPropertyArtwork] = item
         } else {
-            // No art for this track: REMOVE the key. `info` starts from
-            // the existing now-playing dict, which still holds the
-            // previous track's artwork -- skipping the set left the old
-            // cover under the new title ("Devon has fakemink art").
-            info.removeValue(forKey: MPMediaItemPropertyArtwork)
+            // Day 1: no art for this track yet. Removing the key does
+            // NOT clear the lock screen -- iOS keeps the previous
+            // track's sleeve cached under the new title ("Devon has
+            // fakemink art"). Set the blank artwork instead: a new
+            // artwork object forces the refresh, and the real cover
+            // replaces it when loadArtwork finishes.
+            info[MPMediaItemPropertyArtwork] = Self.blankArtwork
             if #available(iOS 26.0, *) {
                 info.removeValue(forKey: MPNowPlayingInfoProperty1x1AnimatedArtwork)
                 info.removeValue(forKey: MPNowPlayingInfoProperty3x4AnimatedArtwork)
@@ -3221,10 +3291,12 @@ final class Player {
             guard let self, token == self.artworkToken else { return }
             guard let image else {
                 // Nothing found for this track: do not leave the previous
-                // track's cover on the lock screen. Clear the key.
+                // track's cover on the lock screen. Set the blank
+                // artwork (removing the key leaves the old sleeve
+                // cached on the lock screen).
                 self.lastArtwork = nil
                 var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
-                info.removeValue(forKey: MPMediaItemPropertyArtwork)
+                info[MPMediaItemPropertyArtwork] = Self.blankArtwork
                 if #available(iOS 26.0, *) {
                     info.removeValue(forKey: MPNowPlayingInfoProperty1x1AnimatedArtwork)
                     info.removeValue(forKey: MPNowPlayingInfoProperty3x4AnimatedArtwork)
