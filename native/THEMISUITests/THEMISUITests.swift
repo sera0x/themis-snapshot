@@ -207,6 +207,17 @@ final class THEMISUITests: XCTestCase {
         field.tap()
         field.typeText("tems")
         sleep(5)
+        // Dismiss the keyboard: it covers the lower result rows, and
+        // a tap on a half-covered row never reaches the row Button.
+        // The "Done" button floats over the results while typing.
+        if app.buttons["Done"].exists {
+            app.buttons["Done"].tap()
+            sleep(1)
+        } else {
+            app.keyboards.buttons["Search"].tap()
+            sleep(1)
+        }
+        _ = app.staticTexts["Songs"].waitForExistence(timeout: 10)
         shot("04-search-results")
     }
 
@@ -217,31 +228,33 @@ final class THEMISUITests: XCTestCase {
         // cells -- the old cells check found nothing and the test never
         // tapped a song. Tap the first result by its title text (the
         // title sits inside the row Button, so tapping it plays it).
+        // Try each result until the mini-player actually appears.
+        // A tap on a half-covered row (keyboard up) never reaches the
+        // row Button, so a tap alone proves nothing -- the mini-player
+        // appearing is the proof the song loaded.
         let titles = ["Mine", "First", "Ice T", "Ready", "Tems"]
-        var tapped = false
+        var loaded = false
         for title in titles {
             let row = app.staticTexts[title]
-            if row.waitForExistence(timeout: 5) {
-                print("[THEMIS-TEST] tapping search result: \(title)")
-                row.tap()
-                tapped = true
+            guard row.waitForExistence(timeout: 5) else { continue }
+            print("[THEMIS-TEST] tapping search result: \(title)")
+            row.tap()
+            if app.buttons["Play or pause"].waitForExistence(timeout: 10) {
+                loaded = true
                 break
             }
+            print("[THEMIS-TEST] no mini-player after tapping \(title), trying next")
         }
-        if !tapped {
-            print("[THEMIS-TEST] no search result row found to tap")
+        guard loaded else {
+            print("[THEMIS-TEST] no search result produced a mini-player")
             shot("04b-no-result-row")
+            XCTFail("no search result produced a mini-player -- playback untested")
             return
         }
         // playSingle starts the track on its own -- it lands in the
         // mini-player and resolves. The old test waited for a "Play"
         // button that only exists on the full Now Playing screen, which
         // never opened, so playback was never observed.
-        guard waitFor(app.buttons["Play or pause"], timeout: 20) else {
-            print("[THEMIS-TEST] mini-player never appeared after tapping result")
-            shot("05b-no-mini-player")
-            return
-        }
         print("[THEMIS-TEST] mini-player appeared, opening full player")
         // Open the full Now Playing screen: tap the mini-player title
         // area, left of its play button. (The buttons win their own
