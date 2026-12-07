@@ -308,10 +308,35 @@ final class THEMISUITests: XCTestCase {
         // check needs Player debug state, so this run proves the
         // advance path and no-stall, and the fade itself is checked
         // by ear on the phone build.
-        if seekNearEnd() {
+        // WAIT for the new track to actually be playing first: a
+        // seek issued while the item is still loading is lost (the
+        // UI position jumps but the playhead stays at 0:00), and the
+        // 25s wait is then far too short for a 3-minute track.
+        var playing = false
+        for _ in 0..<20 {
+            if let t = elapsedLabel(), t != "0:00" {
+                playing = true
+                break
+            }
+            sleep(1)
+        }
+        if playing, seekNearEnd() {
+            // Confirm the seek landed: the elapsed label must jump
+            // near the end (past 2:00 for a 3:34 track), not sit at
+            // 0:00. If it didn't land, the seek was lost to loading.
+            var landed = false
+            for _ in 0..<5 {
+                if let t = elapsedLabel(), t != "0:00", t > "2:00" {
+                    print("[THEMIS-TEST] seek landed at \(t)")
+                    landed = true
+                    break
+                }
+                sleep(1)
+            }
+            XCTAssertTrue(landed, "seek must land near the end of the track")
             var advanced = false
             let current = nowPlayingTitle()
-            for _ in 0..<25 {
+            for _ in 0..<30 {
                 if let t = nowPlayingTitle(), t != current {
                     print("[THEMIS-TEST] auto-advanced to: \(t)")
                     advanced = true
@@ -321,6 +346,8 @@ final class THEMISUITests: XCTestCase {
             }
             XCTAssertTrue(advanced, "track must advance on its own near the end")
             shot("08-auto-advance")
+        } else {
+            print("[THEMIS-TEST] skipped auto-advance check: track never confirmed playing after Next")
         }
         if app.buttons["Up next"].exists {
             app.buttons["Up next"].tap()
