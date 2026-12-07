@@ -3582,10 +3582,28 @@ final class Player {
 
     /// Try the track's alternate uploads in order (max 3). Returns true
     /// when an alternate resolved and is now playing.
+    /// Two sources, in order: (1) catalogue duplicates from the server
+    /// (pure DB, no wave gate); (2) a live YouTube search for the same
+    /// song, so a track with NO catalogue duplicates still gets other
+    /// uploads instead of skipping. The YouTube search is the phone-side
+    /// one (user's own login), and it only runs when the duplicates are
+    /// empty or all failed -- it never slows down the common case.
     private func tryAlternateUploads(for track: Track) async -> Bool {
         let uploads = await alternateUploads(for: track)
-        guard !uploads.isEmpty else { return false }
-        for (i, altId) in uploads.prefix(3).enumerated() {
+        if await tryUploadIds(uploads.prefix(3), for: track) { return true }
+        // No duplicates, or every duplicate failed: find other uploads
+        // of the same song on YouTube and try those.
+        guard current?.id == track.id else { return false }
+        let query = [track.title, track.artist].filter { !$0.isEmpty }.joined(separator: " ")
+        let yt = await OnDeviceResolver.search(query: query, limit: 5)
+        let ytIds = yt.compactMap { $0.videoId }.filter { $0 != track.videoId }
+        return await tryUploadIds(ytIds.prefix(3), for: track)
+    }
+
+    /// Try a list of upload ids in order; play the first one that
+    /// resolves and remember it as this track's winning upload.
+    private func tryUploadIds(_ ids: some Collection<String>, for track: Track) async -> Bool {
+        for (i, altId) in ids.enumerated() {
             guard current?.id == track.id else { return false }
             if i > 0 { try? await Task.sleep(nanoseconds: 500_000_000) }
             guard let direct = await OnDeviceResolver.resolve(videoId: altId, quality: isDataSaver ? "low" : "high") else { continue }
