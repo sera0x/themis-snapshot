@@ -258,22 +258,97 @@ final class THEMISUITests: XCTestCase {
             return
         }
         shot("05-player")
-        let before = elapsedLabel()
-        sleep(6)
-        let after = elapsedLabel()
-        if let before, let after {
-            XCTAssertNotEqual(before, after, "elapsed time must advance while playing")
+        // RULE: the position only moves when audio is CONFIRMED
+        // playing, and the resolve on a datacenter runner can take
+        // 10s+ (phone-first YouTube is bot-blocked, then the server
+        // proxy). Poll up to 30s for the elapsed time to leave 0:00
+        // instead of a fixed 6s sleep that fires while still loading.
+        var played = false
+        for _ in 0..<30 {
+            if let t = elapsedLabel(), t != "0:00" {
+                print("[THEMIS-TEST] elapsed time advancing: \(t)")
+                played = true
+                break
+            }
+            sleep(1)
         }
+        XCTAssertTrue(played, "elapsed time must advance while playing")
         shot("06-playing")
+        // NEXT: exactly one advance -- the title must change, and only
+        // to the next track (the double-advance bug skips two).
+        let titleBefore = nowPlayingTitle()
         if app.buttons["Next"].exists {
             app.buttons["Next"].tap()
             sleep(3)
+            let titleAfter = nowPlayingTitle()
+            print("[THEMIS-TEST] Next: \(titleBefore ?? "?") -> \(titleAfter ?? "?")")
+            if let before = titleBefore, let after = titleAfter {
+                XCTAssertNotEqual(before, after, "Next must change the track")
+            }
             shot("07-next-track")
+        }
+        // AUTO-ADVANCE + CROSSFADE PATH: seek near the end of the
+        // current track (90% across the scrubber) and verify the track
+        // advances on its own -- the end observer / crossfade must
+        // fire without a tap. A title change alone doesn't prove a
+        // crossfade (a hard cut changes it too); the volume-overlap
+        // check needs Player debug state, so this run proves the
+        // advance path and no-stall, and the fade itself is checked
+        // by ear on the phone build.
+        if seekNearEnd() {
+            var advanced = false
+            let current = nowPlayingTitle()
+            for _ in 0..<25 {
+                if let t = nowPlayingTitle(), t != current {
+                    print("[THEMIS-TEST] auto-advanced to: \(t)")
+                    advanced = true
+                    break
+                }
+                sleep(1)
+            }
+            XCTAssertTrue(advanced, "track must advance on its own near the end")
+            shot("08-auto-advance")
         }
         if app.buttons["Up next"].exists {
             app.buttons["Up next"].tap()
             sleep(2)
-            shot("08-queue")
+            shot("09-queue")
         }
+    }
+
+    /// The big title on the Now Playing screen.
+    private func nowPlayingTitle() -> String? {
+        // The title is the largest bold text on the screen; the
+        // search-result titles are gone once the player is open.
+        let texts = app.staticTexts.allElementsBoundByIndex
+        for text in texts {
+            let label = text.label
+            if !label.isEmpty, !label.contains(":"),
+               label != "Tems", label != "Home", label != "Search",
+               label != "Library", label != "You", label != "Discover" {
+                return label
+            }
+        }
+        return nil
+    }
+
+    /// Tap the scrubber at 90% across to seek near the end of the
+    /// track. The scrubber strip sits just above the elapsed-time
+    /// row, so anchor on the elapsed label's frame.
+    private func seekNearEnd() -> Bool {
+        let pattern = #"^\d+:\d{2}$"#
+        for text in app.staticTexts.allElementsBoundByIndex {
+            if text.label.range(of: pattern, options: .regularExpression) != nil {
+                let frame = text.frame
+                let x = (frame.minX + app.frame.width * 0.9) / app.frame.width
+                let y = (frame.minY - 22) / app.frame.height
+                print("[THEMIS-TEST] seeking to 90% via scrubber")
+                app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y)).tap()
+                sleep(2)
+                return true
+            }
+        }
+        print("[THEMIS-TEST] no elapsed label found, cannot seek")
+        return false
     }
 }
