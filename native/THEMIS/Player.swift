@@ -1580,7 +1580,10 @@ final class Player {
         lastArtwork = nil
         if #available(iOS 26.0, *) { clearStaleAnimatedArtwork() }
         guard let track = current else { return }
-        guard let videoId = track.videoId else {
+        // Day 1 build 2: prefer a remembered winning upload. When an
+        // alternate copy won for this track before, go straight to it
+        // instead of re-trying the dead primary and failing first.
+        guard let videoId = winningUploads[track.id] ?? track.videoId else {
             // A track with no audio id can never play: move on instead of
             // sitting silent on it, exactly like the web's next() does.
             Task { @MainActor in self.advancePastUnplayable() }
@@ -2755,13 +2758,35 @@ final class Player {
             }
             return
         }
-        // The in-place retry already failed. FAIL FAST (1.17de): move on
-        // to the next track instead of sitting silent on this one -- a
-        // dead track never starts on its own, and the old "stop on the
-        // same song" left the user staring at a silent player. The
-        // consecutive-failures guard stops the queue after ~4 dead
-        // tracks in a row (a dead network fails every track the same
-        // way; spinning through the whole queue would burn it). A
+        // Day 1 build 2: before skipping, try the track's alternate
+        // uploads (same song, different video). The server's alternate
+        // fallback is wave-gated, so the phone tries them here. Async,
+        // so the skip below is deferred into the same task: if an
+        // alternate plays, there is no skip at all.
+        let failedTrack = current
+        let failedError = error
+        Task { [weak self] in
+            guard let self else { return }
+            if let track = failedTrack, await self.tryAlternateUploads(for: track) {
+                return
+            }
+            await MainActor.run {
+                guard self.current?.id == failedId else { return }
+                self.failFastSkip(failedId: failedId, error: failedError)
+            }
+        }
+        return
+    }
+
+    /// The old fail-fast skip, extracted from handleFailure so the
+    /// alternate-upload attempt can run first (Day 1 build 2).
+    private func failFastSkip(failedId: String, error: Error?) {
+        // (1.17de) Move on to the next track instead of sitting silent
+        // on this one -- a dead track never starts on its own, and the
+        // old "stop on the same song" left the user staring at a silent
+        // player. The consecutive-failures guard stops the queue after
+        // ~4 dead tracks in a row (a dead network fails every track the
+        // same way; spinning through the whole queue would burn it). A
         // repeat-one queue must not replay the dead track, so it is
         // lifted just for this advance and restored after. The tick
         // resets consecutiveFailures the moment a track really plays
@@ -3533,6 +3558,48 @@ final class Player {
         guard #available(iOS 26.0, *), AnimatedArt.shared.enabled else { return }
         guard let apiURL = API.motionArtURL(artist: track.artist, album: track.album ?? "", title: track.title) else { return }
         Task { _ = await MotionPayload.fetch(apiURL) }
+    }
+
+    // Day 1 build 2: alternate uploads. The server's alternate fallback
+    // is wave-gated (it cannot resolve ANY upload during a wave), so the
+    // phone tries the alternates itself when the primary upload fails.
+    // A winning upload is remembered per track (UserDefaults) so the next
+    // play goes straight to the copy that works instead of re-trying the
+    // dead primary.
+    private var winningUploads: [String: String] {
+        get { (UserDefaults.standard.dictionary(forKey: "themis.winningUploads") as? [String: String]) ?? [:] }
+        set { UserDefaults.standard.set(newValue, forKey: "themis.winningUploads") }
+    }
+
+    private func alternateUploads(for track: Track) async -> [String] {
+        guard let url = URL(string: "\(API.base)/tracks/\(track.id)/uploads") else { return [] }
+        guard let (data, response) = try? await URLSession.shared.data(from: url),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let uploads = json["uploads"] as? [String] else { return [] }
+        return uploads
+    }
+
+    /// Try the track's alternate uploads in order (max 3). Returns true
+    /// when an alternate resolved and is now playing.
+    private func tryAlternateUploads(for track: Track) async -> Bool {
+        let uploads = await alternateUploads(for: track)
+        guard !uploads.isEmpty else { return false }
+        for (i, altId) in uploads.prefix(3).enumerated() {
+            guard current?.id == track.id else { return false }
+            if i > 0 { try? await Task.sleep(nanoseconds: 500_000_000) }
+            guard let direct = await OnDeviceResolver.resolve(videoId: altId, quality: isDataSaver ? "low" : "high") else { continue }
+            guard current?.id == track.id else { return false }
+            var wins = winningUploads
+            wins[track.id] = altId
+            winningUploads = wins
+            resetStallClock()
+            retryCount = 0
+            consecutiveFailures = 0
+            setCurrentItem(url: direct.url, track: track, autoplay: true, headers: direct.headers)
+            return true
+        }
+        return false
     }
 
     private func loadAnimatedArtwork(for track: Track) {

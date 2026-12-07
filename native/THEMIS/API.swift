@@ -535,11 +535,32 @@ final class API: @unchecked Sendable {
     }
 
     func search(_ query: String, similar: Bool = true) async throws -> SearchPayload {
-        try await get("search", query: [
+        // Day 1 YouTube search: the local catalogue is ~16k tracks, so a
+        // song outside it never appears. Run the phone-side YouTube search
+        // (user's own login, no server cookies) alongside the local one
+        // and append its results after the local ones. Either side failing
+        // still returns the other; the YouTube call has its own 12s cap
+        // and never blocks the local results.
+        async let local: SearchPayload = get("search", query: [
             URLQueryItem(name: "q", value: query),
             URLQueryItem(name: "k", value: "30"),
             URLQueryItem(name: "similar", value: similar ? "12" : "0"),
         ])
+        async let yt = OnDeviceResolver.search(query: query, limit: 10)
+        let payload = try await local
+        let ytResults = await yt
+        guard !ytResults.isEmpty else { return payload }
+        let haveIds = Set(payload.results.compactMap { $0.videoId })
+        let fresh = ytResults.filter { t in
+            guard let vid = t.videoId else { return false }
+            return !haveIds.contains(vid)
+        }
+        guard !fresh.isEmpty else { return payload }
+        return SearchPayload(results: payload.results + fresh,
+                             similar: payload.similar, seed: payload.seed,
+                             artistTracks: payload.artistTracks,
+                             artistMatch: payload.artistMatch,
+                             versions: payload.versions)
     }
 
     /// "Because of this" for one track, fetched separately after the

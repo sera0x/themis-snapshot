@@ -206,6 +206,19 @@ struct SearchPayload: Codable {
         artistTracks = (try c.decodeIfPresent([Track].self, forKey: .artistTracks)) ?? []
         artistMatch = (try c.decodeIfPresent(Bool.self, forKey: .artistMatch)) ?? false
     }
+
+    /// Memberwise init so API.search can return a merged payload (local
+    /// results + YouTube results) without re-encoding. The custom
+    /// Decodable init above suppresses the default memberwise init.
+    init(results: [Track], similar: [Track], seed: Track?,
+         artistTracks: [Track], artistMatch: Bool, versions: [Track]) {
+        self.results = results
+        self.similar = similar
+        self.seed = seed
+        self.artistTracks = artistTracks
+        self.artistMatch = artistMatch
+        self.versions = versions
+    }
 }
 
 struct HomePayload: Codable {

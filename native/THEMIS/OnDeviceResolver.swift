@@ -69,6 +69,114 @@ enum OnDeviceResolver {
         return result
     }
 
+    // MARK: - YouTube search (Day 1, 2026-12-07)
+
+    /// Search YouTube directly from the phone (youtubei v1/search), using
+    /// the user's own YouTube login when signed in -- the same auth the
+    /// player resolve already sends. The server's YouTube Music search is
+    /// dead (its headers file is missing, and restoring it would mean
+    /// YouTube cookies on the server, which the user ruled out), and the
+    /// local catalogue is only ~16k tracks, so a song outside it never
+    /// appears in search. This runs alongside the local search and the
+    /// app merges the two: local results first, YouTube results after.
+    /// Returns [] on any failure (wave, signed out, parse) so the local
+    /// search is never slowed or broken by it.
+    static func search(query: String, limit: Int = 10) async -> [Track] {
+        let vd = state.withLock { visitorData }
+        var clientDict: [String: Any] = [
+            "clientName": "WEB", "clientVersion": "2.20240101.00.00",
+            "hl": "en", "gl": "US",
+        ]
+        if let vd { clientDict["visitorData"] = vd }
+        let body: [String: Any] = [
+            "context": ["client": clientDict],
+            "query": query,
+        ]
+        guard let url = URL(string: "https://www.youtube.com/youtubei/v1/search?prettyPrint=false"),
+              let data = try? JSONSerialization.data(withJSONObject: body) else { return [] }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("2", forHTTPHeaderField: "X-Youtube-Client-Name")
+        request.setValue("2.20240101.00.00", forHTTPHeaderField: "X-Youtube-Client-Version")
+        request.setValue("https://www.youtube.com", forHTTPHeaderField: "Origin")
+        request.setValue(safariUA, forHTTPHeaderField: "User-Agent")
+        if let vd { request.setValue(vd, forHTTPHeaderField: "X-Goog-Visitor-Id") }
+        let auth = await MainActor.run {
+            (YouTubeAuth.shared.cookieHeader,
+             YouTubeAuth.shared.authorizationHeader,
+             YouTubeAuth.shared.isSignedIn)
+        }
+        if let cookie = auth.0 {
+            request.setValue(cookie, forHTTPHeaderField: "Cookie")
+        } else {
+            request.setValue("PREF=hl=en&tz=UTC; SOCS=CAI", forHTTPHeaderField: "Cookie")
+        }
+        if let authorization = auth.1 {
+            request.setValue(authorization, forHTTPHeaderField: "Authorization")
+        }
+        if auth.2 {
+            request.setValue("0", forHTTPHeaderField: "X-Goog-AuthUser")
+        }
+        request.httpBody = data
+        request.timeoutInterval = 12
+        guard let (payload, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let json = try? JSONSerialization.jsonObject(with: payload) as? [String: Any] else { return [] }
+        return parseSearchResults(json, limit: limit)
+    }
+
+    /// Walk the search response for videoRenderer dicts (they sit deep
+    /// inside sectionListRenderer/itemSectionRenderer). Each becomes a
+    /// Track: id "yt:<videoId>" so it never collides with a catalogue id.
+    private static func parseSearchResults(_ json: [String: Any], limit: Int) -> [Track] {
+        var out: [Track] = []
+        var seen: Set<String> = []
+        func runsText(_ node: [String: Any]?, key: String) -> String {
+            guard let runs = node?[key] as? [String: Any],
+                  let arr = runs["runs"] as? [[String: Any]] else { return "" }
+            return arr.compactMap { $0["text"] as? String }.joined()
+        }
+        func walk(_ node: Any) {
+            guard out.count < limit else { return }
+            if let dict = node as? [String: Any] {
+                if let vr = dict["videoRenderer"] as? [String: Any],
+                   let videoId = vr["videoId"] as? String, !videoId.isEmpty,
+                   !seen.contains(videoId) {
+                    seen.insert(videoId)
+                    let title = runsText(vr, "title")
+                    let artist = runsText(vr, "longBylineText")
+                    var thumb: String? = nil
+                    if let t = vr["thumbnail"] as? [String: Any],
+                       let thumbs = t["thumbnails"] as? [[String: Any]],
+                       let last = thumbs.last?["url"] as? String {
+                        thumb = last
+                    }
+                    var durationMs: Int? = nil
+                    if let len = vr["lengthText"] as? [String: Any],
+                       let simple = len["simpleText"] as? String {
+                        let parts = simple.split(separator: ":").compactMap { Int($0) }
+                        if parts.count == 2 {
+                            durationMs = (parts[0] * 60 + parts[1]) * 1000
+                        } else if parts.count == 3 {
+                            durationMs = ((parts[0] * 60 + parts[1]) * 60 + parts[2]) * 1000
+                        }
+                    }
+                    if !title.isEmpty {
+                        out.append(Track(id: "yt:" + videoId, videoId: videoId,
+                                         title: title, artist: artist.isEmpty ? "YouTube" : artist,
+                                         durationMs: durationMs, thumbnail: thumb))
+                    }
+                }
+                for v in dict.values { walk(v) }
+            } else if let arr = node as? [Any] {
+                for v in arr { walk(v) }
+            }
+        }
+        walk(json)
+        return out
+    }
+
     /// googlevideo links carry their own `expire` (epoch seconds).
     private static func expiry(of url: URL) -> Date {
         if let e = URLComponents(url: url, resolvingAgainstBaseURL: false)?
